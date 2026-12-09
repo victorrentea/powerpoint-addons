@@ -197,6 +197,32 @@ final class PowerPointScript {
   }
 }
 
+// PowerPoint's own Animation Pane icon, so the button reads as that button: an
+// orange star with a small blue gear at its lower right, the gear cut out of the
+// star so the two stay apart on any background.
+func animationPaneIcon() -> NSImage {
+  let size = NSSize(width: 20, height: 18)
+  let image = NSImage(size: size, flipped: false) { _ in
+    func symbol(_ name: String, _ points: CGFloat, _ color: NSColor) -> NSImage {
+      let config = NSImage.SymbolConfiguration(pointSize: points, weight: .regular)
+        .applying(.init(paletteColors: [color]))
+      return NSImage(systemSymbolName: name, accessibilityDescription: nil)!.withSymbolConfiguration(config)!
+    }
+    let star = symbol("star.fill", 14, NSColor(srgbRed: 0.96, green: 0.58, blue: 0.16, alpha: 1))
+    star.draw(in: NSRect(x: 1, y: 3, width: star.size.width, height: star.size.height))
+    let gearRect = NSRect(x: 10, y: 0, width: 10, height: 10)
+    NSGraphicsContext.current?.compositingOperation = .clear
+    NSBezierPath(ovalIn: gearRect.insetBy(dx: -1, dy: -1)).fill()
+    NSGraphicsContext.current?.compositingOperation = .sourceOver
+    let gear = symbol("gearshape.fill", 9, NSColor(srgbRed: 0.29, green: 0.62, blue: 0.95, alpha: 1))
+    gear.draw(in: NSRect(x: gearRect.midX - gear.size.width / 2, y: gearRect.midY - gear.size.height / 2,
+                         width: gear.size.width, height: gear.size.height))
+    return true
+  }
+  image.accessibilityDescription = "Animation Pane"
+  return image
+}
+
 // The Animation Pane, opened or closed the way a click on Animations › Animation
 // Pane would: PowerPoint has no menu item, AppleScript command or Office.js call
 // for it, and the ribbon shows that button only while the Animations tab is up.
@@ -606,11 +632,9 @@ final class FontBar: NSObject {
     name.onCancel = { [weak self] in self?.giveBackFocus() }
     size.onCancel = { [weak self] in self?.giveBackFocus() }
 
-    paneButton.image = NSImage(systemSymbolName: "list.star", accessibilityDescription: "Animation Pane")
-    paneButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+    paneButton.image = animationPaneIcon()
     paneButton.isBordered = false
     paneButton.imagePosition = .imageOnly
-    paneButton.contentTintColor = .secondaryLabelColor
     paneButton.toolTip = "Animation Pane (Victor Tools): opens or closes it, whatever ribbon tab is showing."
     paneButton.target = self
     paneButton.action = #selector(toggleAnimationPane)
