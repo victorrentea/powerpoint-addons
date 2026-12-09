@@ -6,10 +6,14 @@
 // sets it the same way — any deck, Victor Tools open or not. That takes the
 // Automation permission (System Settings › Privacy › Automation), asked once.
 // Window frames come from CGWindowList, which gives them to everyone.
+// Left of the boxes, a ⭐ button opens/closes the Animation Pane: PowerPoint lets
+// no add-in and no Quick Access Toolbar have it, so the bar presses the ribbon's
+// own button over Accessibility (System Settings › Privacy › Accessibility, once).
 import AppKit
 
 let powerPointBundle = "com.microsoft.Powerpoint"
-let barWidth: CGFloat = 228
+let paneButtonWidth: CGFloat = 30
+let barWidth: CGFloat = 228 + paneButtonWidth + 4
 let barHeight: CGFloat = 26
 // Measured on PowerPoint 16.10x: the title row's middle is 20 pt below the
 // window's top; the comments icon starts ~165 pt left of its right edge.
@@ -193,6 +197,65 @@ final class PowerPointScript {
   }
 }
 
+// The Animation Pane, opened or closed the way a click on Animations › Animation
+// Pane would: PowerPoint has no menu item, AppleScript command or Office.js call
+// for it, and the ribbon shows that button only while the Animations tab is up.
+// So: bring that tab up if it isn't, press the button, go back to the tab that
+// was showing. All over Accessibility (AXPress), no mouse; the window needn't be
+// in front. English UI only: the tab and the button are found by their labels.
+enum AnimationPane {
+  static func attr(_ e: AXUIElement, _ a: String) -> AnyObject? {
+    var v: AnyObject?
+    return AXUIElementCopyAttributeValue(e, a as CFString, &v) == .success ? v : nil
+  }
+  static func kids(_ e: AXUIElement) -> [AXUIElement] { (attr(e, kAXChildrenAttribute) as? [AXUIElement]) ?? [] }
+  static func role(_ e: AXUIElement) -> String { attr(e, kAXRoleAttribute) as? String ?? "" }
+  static func labels(_ e: AXUIElement) -> [String] {
+    [kAXTitleAttribute, kAXDescriptionAttribute].compactMap { attr(e, $0) as? String }
+  }
+
+  static func find(_ e: AXUIElement, depth: Int, _ match: (AXUIElement) -> Bool) -> AXUIElement? {
+    for k in kids(e) {
+      if match(k) { return k }
+      if depth > 1, let hit = find(k, depth: depth - 1, match) { return hit }
+    }
+    return nil
+  }
+
+  static var trusted: Bool {
+    AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+  }
+
+  // Returns what went wrong, or nil.
+  static func toggle(pid: pid_t) -> String? {
+    guard trusted else { return "no Accessibility permission yet (System Settings › Privacy & Security › Accessibility › font-bar)" }
+    let app = AXUIElementCreateApplication(pid)
+    guard let window = (attr(app, kAXFocusedWindowAttribute) ?? attr(app, kAXMainWindowAttribute)).map({ $0 as! AXUIElement }) else {
+      return "no PowerPoint window"
+    }
+    guard let ribbon = find(window, depth: 2, { role($0) == "AXTabGroup" && labels($0).contains("ribbon") }) else {
+      return "no ribbon in the front window"
+    }
+    let tabs = kids(ribbon).filter { role($0) == "AXRadioButton" }
+    let current = tabs.first { (attr($0, kAXValueAttribute) as? Int) == 1 }
+    guard let animations = tabs.first(where: { labels($0).contains("Animations") }) else {
+      return "no Animations tab on the ribbon"
+    }
+    let switched = current.map { !CFEqual($0, animations) } ?? true
+    if switched { AXUIElementPerformAction(animations, kAXPressAction as CFString) }
+    defer { if switched, let current { AXUIElementPerformAction(current, kAXPressAction as CFString) } }
+    // The tab's buttons are built when it first shows: wait for ours, ~1 s at most.
+    for _ in 0..<25 {
+      if let button = find(ribbon, depth: 4, { ["AXCheckBox", "AXButton"].contains(role($0)) && labels($0).contains("Animation Pane") }) {
+        let rc = AXUIElementPerformAction(button, kAXPressAction as CFString)
+        return rc == .success ? nil : "pressing Animation Pane failed (\(rc.rawValue))"
+      }
+      Thread.sleep(forTimeInterval: 0.04)
+    }
+    return "no Animation Pane button on the Animations tab"
+  }
+}
+
 func log(_ message: String) {
   FileHandle.standardError.write("\(Date()) \(message)\n".data(using: .utf8)!)
 }
@@ -275,6 +338,11 @@ final class RowCell: NSTableCellView {
 // Decoration only: clicks go through to the field under it.
 final class Chevron: NSImageView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+// Takes the very first click, though its panel is not key yet.
+final class PaneButton: NSButton {
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 func formatSize(_ s: Double) -> String {
@@ -513,6 +581,9 @@ final class FontBar: NSObject {
   var timer: Timer?
   var reading = false
   var lastRead = Date.distantPast
+  let paneBox = FieldBox()
+  let paneButton = PaneButton()
+  var toggling = false
 
   override init() {
     super.init()
@@ -535,7 +606,24 @@ final class FontBar: NSObject {
     name.onCancel = { [weak self] in self?.giveBackFocus() }
     size.onCancel = { [weak self] in self?.giveBackFocus() }
 
-    let stack = NSStackView(views: [name.box, size.box])
+    paneButton.image = NSImage(systemSymbolName: "list.star", accessibilityDescription: "Animation Pane")
+    paneButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+    paneButton.isBordered = false
+    paneButton.imagePosition = .imageOnly
+    paneButton.contentTintColor = .secondaryLabelColor
+    paneButton.toolTip = "Animation Pane (Victor Tools): opens or closes it, whatever ribbon tab is showing."
+    paneButton.target = self
+    paneButton.action = #selector(toggleAnimationPane)
+    paneButton.translatesAutoresizingMaskIntoConstraints = false
+    paneBox.addSubview(paneButton)
+    NSLayoutConstraint.activate([
+      paneButton.leadingAnchor.constraint(equalTo: paneBox.leadingAnchor),
+      paneButton.trailingAnchor.constraint(equalTo: paneBox.trailingAnchor),
+      paneButton.topAnchor.constraint(equalTo: paneBox.topAnchor),
+      paneButton.bottomAnchor.constraint(equalTo: paneBox.bottomAnchor),
+    ])
+
+    let stack = NSStackView(views: [paneBox, name.box, size.box])
     stack.spacing = 4
     stack.alignment = .centerY
     stack.frame = panel.contentView!.bounds
@@ -543,6 +631,8 @@ final class FontBar: NSObject {
     NSLayoutConstraint.activate([
       name.box.widthAnchor.constraint(equalToConstant: 152),
       size.box.widthAnchor.constraint(equalToConstant: 72),
+      paneBox.widthAnchor.constraint(equalToConstant: paneButtonWidth),
+      paneBox.heightAnchor.constraint(equalToConstant: barHeight),
       name.box.heightAnchor.constraint(equalToConstant: barHeight),
       size.box.heightAnchor.constraint(equalToConstant: barHeight),
     ])
@@ -674,6 +764,18 @@ final class FontBar: NSObject {
     giveBackFocus()
   }
 
+  @objc func toggleAnimationPane() {
+    guard !toggling, let pid = NSRunningApplication.runningApplications(withBundleIdentifier: powerPointBundle)
+            .first?.processIdentifier else { return }
+    toggling = true
+    giveBackFocus()
+    DispatchQueue.global(qos: .userInitiated).async {
+      let error = AnimationPane.toggle(pid: pid)
+      if let error { log("animation pane: \(error)") }
+      DispatchQueue.main.async { self.toggling = false }
+    }
+  }
+
   // After Return/Escape/a pick, the keyboard goes back to the slide.
   func giveBackFocus() {
     panel.makeFirstResponder(nil)
@@ -754,11 +856,20 @@ func disclaimResponsibility() {
   log("could not disclaim responsibility (\(rc)), going on as node's")   // SETEXEC returns only on failure
 }
 
+let args = CommandLine.arguments
+// `font-bar --animation-pane`: toggles the Animation Pane once and exits — run
+// from a terminal, under the terminal's own Accessibility permission.
+if args.contains("--animation-pane") {
+  guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: powerPointBundle).first?.processIdentifier
+  else { print("PowerPoint is not running"); exit(1) }
+  let error = AnimationPane.toggle(pid: pid)
+  print(error ?? "toggled")
+  exit(error == nil ? 0 : 1)
+}
 disclaimResponsibility()
 registerOfficeFonts()
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let args = CommandLine.arguments
 if let i = args.firstIndex(of: "--preview") {
   app.appearance = NSAppearance(named: args.count > i + 2 && args[i + 2] == "light" ? .aqua : .darkAqua)
 }
