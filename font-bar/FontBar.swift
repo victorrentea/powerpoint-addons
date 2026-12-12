@@ -9,21 +9,16 @@
 // Left of the boxes, a ⭐ button opens/closes the Animation Pane: PowerPoint lets
 // no add-in and no Quick Access Toolbar have it, so the bar presses the ribbon's
 // own button over Accessibility (System Settings › Privacy › Accessibility, once).
-// Leftmost, a 🔍 box finds a slide in any deck: what is typed goes to the slide
-// search server (127.0.0.1:55131), the hits drop down with their thumbnails, and
-// the picked one is opened in PowerPoint, at that slide. ⌘⌃3, from any app, puts
-// the same search in the middle of the screen, PowerPoint running or not.
+// Next to it, a 🔍 button — and ⌘⌃3 from any app — opens the slide search: a
+// Spotlight-like panel that asks the slide search server (127.0.0.1:55131) as
+// you type, shows the best slides of all decks as a grid of thumbnails, and
+// opens the picked one in PowerPoint, at that slide.
 import AppKit
 import Carbon.HIToolbox
 
 let powerPointBundle = "com.microsoft.Powerpoint"
 let paneButtonWidth: CGFloat = 30
-// The 🔍 box: wide when the title bar has room for it; otherwise just the icon,
-// which grows to the wide box (over the deck's name) while it is being typed in.
-let searchWidth: CGFloat = 150
-let searchIconWidth: CGFloat = 30
-let fontBoxesWidth: CGFloat = 228 + paneButtonWidth + 4
-func barWidth(search: CGFloat) -> CGFloat { fontBoxesWidth + 4 + search }
+let barWidth: CGFloat = 228 + 2 * (paneButtonWidth + 4)
 let slideSearchURL = ProcessInfo.processInfo.environment["SLIDE_SEARCH_URL"] ?? "http://127.0.0.1:55131"
 let barHeight: CGFloat = 26
 // Measured on PowerPoint 16.10x: the title row's middle is 20 pt below the
@@ -414,7 +409,6 @@ final class ClickTable: NSTableView {
 // PowerPoint's own boxes; an accent border only while editing.
 final class FieldBox: NSView {
   var editing = false { didSet { needsDisplay = true } }
-  var plain = false   // no fill, no border: the floating search panel is the box
   override var wantsUpdateLayer: Bool { true }
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -428,8 +422,7 @@ final class FieldBox: NSView {
       let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
       layer?.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.06)).cgColor
       layer?.borderColor = NSColor.controlAccentColor.cgColor
-      layer?.borderWidth = editing && !plain ? 1.5 : 0
-      if plain { layer?.backgroundColor = nil }
+      layer?.borderWidth = editing ? 1.5 : 0
     }
   }
 }
@@ -482,36 +475,6 @@ final class PaneButton: NSButton {
 
 func formatSize(_ s: Double) -> String {
   s == s.rounded() ? String(Int(s)) : String(s)
-}
-
-// The look of a drop-down list, the same for fonts, sizes and slides: one column
-// of inset rows on the menu material, rounded, floating above everything.
-func fitDropDown(_ list: NSPanel, table: NSTableView) {
-  table.addTableColumn(NSTableColumn(identifier: .init("item")))
-  table.headerView = nil
-  table.intercellSpacing = .zero
-  table.backgroundColor = .clear
-  table.style = .inset
-  let scroll = NSScrollView()
-  scroll.documentView = table
-  scroll.hasVerticalScroller = true
-  scroll.drawsBackground = false
-  scroll.autoresizingMask = [.width, .height]
-  let background = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-  background.material = .menu
-  background.state = .active
-  background.wantsLayer = true
-  background.layer?.cornerRadius = 6
-  background.layer?.masksToBounds = true
-  background.autoresizingMask = [.width, .height]
-  scroll.frame = background.bounds
-  background.addSubview(scroll)
-  list.contentView = background
-  list.isOpaque = false
-  list.backgroundColor = .clear
-  list.hasShadow = true
-  list.level = .popUpMenu
-  list.hidesOnDeactivate = false
 }
 
 // A text field with a searchable drop-down: click → the whole list, current value
@@ -569,12 +532,37 @@ final class Picker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
       field.centerYAnchor.constraint(equalTo: box.centerYAnchor),
     ])
 
+    let column = NSTableColumn(identifier: .init("item"))
+    table.addTableColumn(column)
+    table.headerView = nil
     table.rowHeight = rowHeight
+    table.intercellSpacing = .zero
+    table.backgroundColor = .clear
+    table.style = .inset
     table.dataSource = self
     table.delegate = self
     table.target = self
     table.action = #selector(rowClicked)
-    fitDropDown(list, table: table)
+    let scroll = NSScrollView()
+    scroll.documentView = table
+    scroll.hasVerticalScroller = true
+    scroll.drawsBackground = false
+    scroll.autoresizingMask = [.width, .height]
+    let background = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+    background.material = .menu
+    background.state = .active
+    background.wantsLayer = true
+    background.layer?.cornerRadius = 6
+    background.layer?.masksToBounds = true
+    background.autoresizingMask = [.width, .height]
+    scroll.frame = background.bounds
+    background.addSubview(scroll)
+    list.contentView = background
+    list.isOpaque = false
+    list.backgroundColor = .clear
+    list.hasShadow = true
+    list.level = .popUpMenu
+    list.hidesOnDeactivate = false
   }
 
   var isOpen: Bool { list.isVisible }
@@ -705,165 +693,278 @@ final class Picker: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTabl
   }
 }
 
-// One hit of the slide search server (`GET /search?q=…&k=8`, best first).
+// One hit of the slide search server (`GET /search?q=…&k=12`, best first).
 struct SlideHit: Decodable {
   let deck: String      // "Architecture/Design Principles.pptx"
   let path: String
   let slide: Int
-  let title: String?
-  let text: String?
-  let desc: String?
   let hidden: Bool?
   let thumb: String?
+  let score: Double?
+  let grade: Int?       // 3 strong, 2 maybe, 1 long shot
+  let match: Double?    // 0–1, how well it matches
 
   var deckName: String { ((deck as NSString).lastPathComponent as NSString).deletingPathExtension }
-  private var lines: [String] {
-    (text ?? "").components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+  // An older server sends only `score`: the tiers are cut from it then.
+  var tier: Int {
+    if let grade { return max(1, min(3, grade)) }
+    let s = score ?? 0
+    return s >= 0.45 ? 3 : s >= 0.3 ? 2 : 1
   }
-  private var hasTitle: Bool { !(title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-  // The slide's title, else its first line of text, else what the AI saw on it.
-  var heading: String {
-    if hasTitle { return title!.trimmingCharacters(in: .whitespacesAndNewlines) }
-    return lines.first ?? (desc.flatMap { $0.isEmpty ? nil : $0 } ?? "Slide \(slide)")
-  }
-  // The rest of its text on one line, else the AI's description.
-  var snippet: String {
-    var rest = lines
-    // The text starts with the title, or its first line stands in for it: not twice.
-    if let first = rest.first, first.hasPrefix(heading) {
-      rest[0] = String(first.dropFirst(heading.count)).trimmingCharacters(in: .whitespaces)
-      if rest[0].isEmpty { rest.removeFirst() }
-    }
-    let joined = rest.joined(separator: "  ·  ")
-    if !joined.isEmpty { return joined }
-    let d = (desc ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    return d == heading ? "" : d
-  }
+  var strength: Double { max(0, min(1, match ?? (score ?? 0) / 0.6)) }
 }
 
 // Slide thumbnails, decoded small and off the main thread, kept in memory.
 final class Thumbnails {
   private let cache = NSCache<NSString, NSImage>()
   private let queue = DispatchQueue(label: "font-bar.thumbnails", qos: .userInitiated, attributes: .concurrent)
+  private var asked = Set<String>()
   private(set) var loading = 0
 
-  func cached(_ path: String) -> NSImage? { cache.object(forKey: path as NSString) }
-
-  func load(_ path: String, then done: @escaping (NSImage?) -> Void) {
+  // The picture if it is in; otherwise nil now, and `arrived` once, when it is.
+  func image(_ path: String, arrived: @escaping () -> Void) -> NSImage? {
+    if let image = cache.object(forKey: path as NSString) { return image }
+    guard asked.insert(path).inserted else { return nil }
     loading += 1
     queue.async {
       var image: NSImage?
       let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                     kCGImageSourceThumbnailMaxPixelSize: 480] as CFDictionary
+                     kCGImageSourceThumbnailMaxPixelSize: 520] as CFDictionary
       if let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
          let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options) {
         image = NSImage(cgImage: small, size: NSSize(width: small.width, height: small.height))
       }
       DispatchQueue.main.async {
         self.loading -= 1
-        if let image { self.cache.setObject(image, forKey: path as NSString) }
-        done(image)
+        if let image {
+          self.cache.setObject(image, forKey: path as NSString)
+          arrived()
+        } else {
+          self.asked.remove(path)   // not on disk yet: asked again at the next search
+        }
       }
     }
+    return nil
   }
+
+  func forgetMisses() { asked = asked.filter { cache.object(forKey: $0 as NSString) != nil } }
 }
 
-// The slide's picture, 16:9; a neutral plate while it loads or when there is none.
-final class ThumbView: NSView {
-  var image: NSImage? { didSet { needsDisplay = true } }
-  override var wantsUpdateLayer: Bool { true }
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    wantsLayer = true
-    layer?.cornerRadius = 4
-    layer?.masksToBounds = true
-    layer?.borderWidth = 0.5
-    layer?.contentsGravity = .resizeAspectFill
-  }
-  required init?(coder: NSCoder) { fatalError() }
-  override func updateLayer() {
-    effectiveAppearance.performAsCurrentDrawingAppearance {
-      let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-      layer?.backgroundColor = (dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.06)).cgColor
-      layer?.borderColor = NSColor.separatorColor.cgColor
-    }
-    layer?.contents = image
-  }
-}
+// The found slides as a grid of thumbnails, in sections by how well they match
+// — ●●● Strong, ●●○ Maybe, ●○○ Long shot; an empty section is left out. Under
+// each picture only the deck and slide number; along its bottom edge a thin bar
+// as long as the match is good. The long shots are dimmer. Drawn by hand: it is
+// never first responder, so the keyboard stays in the search field.
+final class SlideGrid: NSView {
+  static let thumb = NSSize(width: 240, height: 135)
+  static let gap: CGFloat = 14, side: CGFloat = 20, captionHeight: CGFloat = 18, headerHeight: CGFloat = 26
+  static func width(columns: Int) -> CGFloat { CGFloat(columns) * thumb.width + CGFloat(columns - 1) * gap + 2 * side }
 
-// A slide in the search list: its picture; right of it the title, the deck and
-// slide number (and a mark if the slide is hidden), a dim snippet of its text.
-final class SlideCell: NSTableCellView {
-  static let thumbSize = NSSize(width: 160, height: 90)
-  static let height: CGFloat = thumbSize.height + 10
-  let thumb = ThumbView()
-  let title = NSTextField(labelWithString: "")
-  let deck = NSTextField(labelWithString: "")
-  let snippet = NSTextField(labelWithString: "")
-  var thumbPath: String?
-
-  override init(frame: NSRect) {
-    super.init(frame: frame)
-    title.font = .systemFont(ofSize: 13, weight: .semibold)
-    title.lineBreakMode = .byTruncatingTail
-    deck.font = .systemFont(ofSize: 11)
-    deck.textColor = .secondaryLabelColor
-    deck.lineBreakMode = .byTruncatingMiddle
-    snippet.font = .systemFont(ofSize: 11)
-    snippet.textColor = .tertiaryLabelColor
-    snippet.lineBreakMode = .byTruncatingTail
-    let texts = NSStackView(views: [title, deck, snippet])
-    texts.orientation = .vertical
-    texts.alignment = .leading
-    texts.spacing = 3
-    for v in [thumb, texts] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; addSubview(v) }
-    for v in [title, deck, snippet] { v.setContentCompressionResistancePriority(.defaultLow, for: .horizontal) }
-    NSLayoutConstraint.activate([
-      thumb.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-      thumb.centerYAnchor.constraint(equalTo: centerYAnchor),
-      thumb.widthAnchor.constraint(equalToConstant: Self.thumbSize.width),
-      thumb.heightAnchor.constraint(equalToConstant: Self.thumbSize.height),
-      texts.leadingAnchor.constraint(equalTo: thumb.trailingAnchor, constant: 12),
-      texts.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-      texts.centerYAnchor.constraint(equalTo: centerYAnchor),
-    ])
-  }
-  required init?(coder: NSCoder) { fatalError() }
-
-  func show(_ hit: SlideHit) {
-    title.stringValue = hit.heading
-    let line = NSMutableAttributedString(string: "\(hit.deckName)  #\(hit.slide)")
-    if hit.hidden == true, let eye = NSImage(systemSymbolName: "eye.slash", accessibilityDescription: "hidden")?
-        .withSymbolConfiguration(.init(pointSize: 10, weight: .medium)) {
-      let mark = NSTextAttachment()
-      mark.image = eye
-      line.append(NSAttributedString(string: "   "))
-      line.append(NSAttributedString(attachment: mark))
-      line.append(NSAttributedString(string: " hidden"))
-    }
-    deck.attributedStringValue = line
-    snippet.stringValue = hit.snippet
-    snippet.isHidden = hit.snippet.isEmpty
-  }
-}
-
-// 🔍 Find a slide in any deck: type two characters or more → the best matching
-// slides drop down, thumbnails first; ↑/↓ move, Return or a click opens that deck
-// at that slide, Escape gives up. Same field, list and keys as the font boxes.
-final class SlideSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
-  enum Row { case hit(SlideHit), note(String) }
-  let box = FieldBox()
-  let field = PickerField()
-  let icon = PaneButton()
-  let list = ListPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 200), styleMask: [.nonactivatingPanel, .borderless],
-                       backing: .buffered, defer: true)
-  let listWidth: CGFloat = 560
+  struct Cell { let hit: SlideHit; let thumb: NSRect; let caption: NSRect }
+  var columns = 4
   var onPick: (SlideHit) -> Void = { _ in }
-  var onCancel: () -> Void = {}
-  var onFocus: () -> Void = {}            // the icon was clicked: make room and take the keyboard
-  private let table = ClickTable()
-  private var rows: [Row] = []
-  private let thumbnails = Thumbnails()
+  let thumbnails = Thumbnails()
+  private(set) var cells: [Cell] = []
+  private var headers: [(tier: Int, rect: NSRect)] = []
+  private var rows: [[Int]] = []      // cell indices, row by row, across the sections
+  private var note: String?
+  private(set) var selected = 0
+  private var hovered: Int? { didSet { if hovered != oldValue { needsDisplay = true } } }
+  private(set) var contentHeight: CGFloat = 0
+
+  override var isFlipped: Bool { true }
+  override var acceptsFirstResponder: Bool { false }
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  static func color(_ tier: Int) -> NSColor { tier == 3 ? .systemGreen : tier == 2 ? .systemOrange : .systemGray }
+  static func name(_ tier: Int) -> String { tier == 3 ? "Strong" : tier == 2 ? "Maybe" : "Long shot" }
+
+  // A line of text instead of slides ("starting…", "nothing matches"), or nothing at all.
+  func show(note: String?) {
+    self.note = note
+    cells = []; headers = []; rows = []
+    contentHeight = note == nil ? 0 : 52
+    finishLayout()
+  }
+
+  func show(_ hits: [SlideHit]) {
+    note = nil
+    cells = []; headers = []; rows = []
+    thumbnails.forgetMisses()
+    var y: CGFloat = 6
+    for tier in [3, 2, 1] {
+      let group = hits.filter { $0.tier == tier }
+      if group.isEmpty { continue }
+      headers.append((tier, NSRect(x: Self.side, y: y, width: bounds.width - 2 * Self.side, height: Self.headerHeight)))
+      y += Self.headerHeight + 4
+      for (i, hit) in group.enumerated() {
+        let column = i % columns
+        if column == 0 {
+          if i > 0 { y += Self.thumb.height + Self.captionHeight + 12 }
+          rows.append([])
+        }
+        let x = Self.side + CGFloat(column) * (Self.thumb.width + Self.gap)
+        let thumb = NSRect(origin: NSPoint(x: x, y: y), size: Self.thumb)
+        rows[rows.count - 1].append(cells.count)
+        cells.append(Cell(hit: hit, thumb: thumb,
+                          caption: NSRect(x: x + 1, y: thumb.maxY + 4, width: Self.thumb.width - 2, height: Self.captionHeight - 4)))
+      }
+      y += Self.thumb.height + Self.captionHeight + 10
+    }
+    contentHeight = y + 8
+    selected = 0
+    finishLayout()
+  }
+
+  private func finishLayout() {
+    hovered = nil
+    setFrameSize(NSSize(width: Self.width(columns: columns), height: contentHeight))
+    needsDisplay = true
+  }
+
+  var selectedHit: SlideHit? { selected < cells.count ? cells[selected].hit : nil }
+
+  // The arrow keys: sideways along the reading order, up and down to the row
+  // above or below — the next section's when the section ends.
+  func move(dx: Int, dy: Int) {
+    guard !cells.isEmpty else { return }
+    var target = selected
+    if dx != 0 {
+      target = max(0, min(cells.count - 1, selected + dx))
+    } else if let row = rows.firstIndex(where: { $0.contains(selected) }) {
+      let next = row + dy
+      guard next >= 0, next < rows.count else { return }
+      let column = rows[row].firstIndex(of: selected)!
+      target = rows[next][min(column, rows[next].count - 1)]
+    }
+    selected = target
+    needsDisplay = true
+    scrollToVisible(cells[selected].thumb.insetBy(dx: -6, dy: -Self.headerHeight - 12))
+  }
+
+  // MARK: Mouse
+
+  override func updateTrackingAreas() {
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                   owner: self))
+  }
+  private func cell(at event: NSEvent) -> Int? {
+    let p = convert(event.locationInWindow, from: nil)
+    return cells.firstIndex { $0.thumb.union($0.caption).contains(p) }
+  }
+  override func mouseMoved(with event: NSEvent) { hovered = cell(at: event) }
+  override func mouseExited(with event: NSEvent) { hovered = nil }
+  override func mouseDown(with event: NSEvent) {}   // the click is taken at mouse up
+  override func mouseUp(with event: NSEvent) {
+    if let i = cell(at: event) { onPick(cells[i].hit) }
+  }
+
+  // MARK: Drawing
+
+  override func draw(_ dirtyRect: NSRect) {
+    if let note {
+      let text = NSAttributedString(string: note, attributes: [
+        .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor.withAlphaComponent(0.6)])
+      text.draw(at: NSPoint(x: Self.side + 2, y: (contentHeight - text.size().height) / 2))
+      return
+    }
+    for header in headers where header.rect.intersects(dirtyRect) { draw(header: header.tier, in: header.rect) }
+    for (i, cell) in cells.enumerated() where cell.thumb.union(cell.caption).insetBy(dx: -6, dy: -6).intersects(dirtyRect) {
+      draw(cell, selected: i == selected, hovered: i == hovered)
+    }
+  }
+
+  // ●●○ Maybe: as many dots lit, in the tier's colour, as the tier is good.
+  private func draw(header tier: Int, in rect: NSRect) {
+    let dot: CGFloat = 7
+    var x = rect.minX + 1
+    for i in 0..<3 {
+      (i < tier ? Self.color(tier) : NSColor.labelColor.withAlphaComponent(0.2)).setFill()
+      NSBezierPath(ovalIn: NSRect(x: x, y: rect.midY - dot / 2, width: dot, height: dot)).fill()
+      x += dot + 3
+    }
+    let label = NSAttributedString(string: Self.name(tier), attributes: [
+      .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold), .foregroundColor: NSColor.labelColor.withAlphaComponent(0.6), .kern: 0.2])
+    label.draw(at: NSPoint(x: x + 5, y: rect.midY - label.size().height / 2))
+  }
+
+  private func draw(_ cell: Cell, selected: Bool, hovered: Bool) {
+    let hit = cell.hit, rect = cell.thumb
+    let dim: CGFloat = hit.tier == 1 && !selected && !hovered ? 0.7 : 1
+    let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    NSGraphicsContext.saveGraphicsState()
+    NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6).addClip()
+    // The plate: what shows while the picture loads, when there is none, and beside a 4:3 slide.
+    (dark ? NSColor.white.withAlphaComponent(0.08) : NSColor.black.withAlphaComponent(0.07)).setFill()
+    rect.fill()
+    let image = hit.thumb.flatMap { path in
+      thumbnails.image(path) { [weak self] in self?.setNeedsDisplay(rect) }
+    }
+    if let image, image.size.width > 0, image.size.height > 0 {
+      let scale = min(rect.width / image.size.width, rect.height / image.size.height)
+      let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+      image.draw(in: NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2, width: size.width, height: size.height),
+                 from: .zero, operation: .sourceOver, fraction: dim, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+    }
+    // The match bar, on a dark track so it reads on any slide.
+    let track = NSRect(x: rect.minX, y: rect.maxY - 4, width: rect.width, height: 4)
+    NSColor.black.withAlphaComponent(0.45).setFill()
+    track.fill(using: .sourceOver)
+    Self.color(hit.tier).withAlphaComponent(dim).setFill()
+    NSRect(x: track.minX, y: track.minY, width: (track.width * hit.strength).rounded(), height: track.height).fill()
+    NSGraphicsContext.restoreGraphicsState()
+
+    let edge = NSBezierPath(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), xRadius: 6, yRadius: 6)
+    edge.lineWidth = 0.5
+    NSColor.separatorColor.setStroke()
+    edge.stroke()
+    if selected || hovered {
+      let ring = NSBezierPath(roundedRect: rect.insetBy(dx: -3, dy: -3), xRadius: 8.5, yRadius: 8.5)
+      ring.lineWidth = selected ? 3 : 2
+      (selected ? NSColor.controlAccentColor : NSColor.labelColor.withAlphaComponent(0.35)).setStroke()
+      ring.stroke()
+    }
+
+    // The only text: deck and slide number; the number survives a long deck name.
+    let style = NSMutableParagraphStyle()
+    style.lineBreakMode = .byTruncatingMiddle
+    let color = NSColor.labelColor.withAlphaComponent(selected ? 1 : dim == 1 ? 0.72 : 0.5)
+    let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: color, .paragraphStyle: style]
+    var caption = cell.caption
+    if hit.hidden == true, let eye = NSImage(systemSymbolName: "eye.slash", accessibilityDescription: "hidden")?
+        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium).applying(.init(paletteColors: [color]))) {
+      eye.draw(in: NSRect(x: caption.minX, y: caption.midY - eye.size.height / 2, width: eye.size.width, height: eye.size.height),
+               from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+      caption.origin.x += eye.size.width + 4
+      caption.size.width -= eye.size.width + 4
+    }
+    NSAttributedString(string: "\(hit.deckName) #\(hit.slide)", attributes: attributes)
+      .draw(with: caption, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+  }
+}
+
+final class FlippedView: NSView {
+  override var isFlipped: Bool { true }
+}
+
+// 🔍 Find a slide in any deck — ⌘⌃3 from any app, or the 🔍 button in the title
+// bar: a Spotlight-like panel on the screen the mouse is on, PowerPoint in front
+// or not, running or not. It takes the keyboard without bringing this process
+// forward (a non-activating panel). Type two characters or more → the best
+// slides grow below the field as a grid of thumbnails; the arrows move, Return
+// or a click opens that deck at that slide; ⌘⌃3 again, Escape or a click
+// elsewhere puts it away.
+final class SlideSpotlight: NSObject, NSTextFieldDelegate {
+  static let fieldHeight: CGFloat = 60
+  static let searching = "Searching…"
+  let panel = BarPanel(contentRect: NSRect(x: 0, y: 0, width: SlideGrid.width(columns: 4), height: SlideSpotlight.fieldHeight),
+                       styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
+  let field = NSTextField()
+  let grid = SlideGrid()
+  private let scroll = NSScrollView()
+  private let separator = NSBox()
+  private let script: PowerPointScript
   private let session: URLSession = {
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 20   // the first query after a start loads the model
@@ -872,75 +973,144 @@ final class SlideSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
   private var generation = 0              // only the answer to the latest query is shown
   private var request: URLSessionDataTask?
   private var debounce: DispatchWorkItem?
+  private var top: CGFloat = 0            // the panel's upper edge stays put while the slides come and go
+  private var room: CGFloat = 2000        // how far down the screen lets it grow
+  private var closedAt = Date.distantPast
+  private var hotKey: EventHotKeyRef?
 
-  // `large`: the floating panel's field (⌘⌃3) — bigger type, and the list hangs
-  // from the whole panel, not from the box inside it.
-  init(large: Bool = false) {
+  init(script: PowerPointScript) {
+    self.script = script
     super.init()
-    box.plain = large
-    field.font = large ? .systemFont(ofSize: 20) : fieldFont
+    let background = NSVisualEffectView(frame: panel.contentView!.bounds)
+    background.material = .menu
+    background.blendingMode = .behindWindow
+    background.state = .active
+    background.wantsLayer = true
+    background.layer?.cornerRadius = 16
+    background.layer?.cornerCurve = .continuous
+    background.layer?.masksToBounds = true
+
+    let width = background.bounds.width, height = background.bounds.height
+    let header = NSView(frame: NSRect(x: 0, y: height - Self.fieldHeight, width: width, height: Self.fieldHeight))
+    header.autoresizingMask = [.width, .minYMargin]
+    let icon = NSImageView(image: NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)!
+      .withSymbolConfiguration(.init(pointSize: 22, weight: .regular))!)
+    icon.contentTintColor = .secondaryLabelColor
+    field.font = .systemFont(ofSize: 24, weight: .light)
     field.isBezeled = false
     field.drawsBackground = false
     field.focusRingType = .none
     field.usesSingleLineMode = true
     field.lineBreakMode = .byTruncatingTail
-    field.placeholderString = large ? "Find a slide in any deck" : "Find slide"
+    field.placeholderString = "Find a slide"
     field.delegate = self
-    field.onClick = { [weak self] in self?.box.editing = true; self?.search() }
-    icon.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Find slide")?
-      .withSymbolConfiguration(.init(pointSize: large ? 19 : 13, weight: .medium))
-    icon.contentTintColor = .secondaryLabelColor
-    icon.isBordered = false
-    icon.imagePosition = .imageOnly
-    icon.target = self
-    icon.action = #selector(iconClicked)
-    for v in [icon, field] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; box.addSubview(v) }
-    let fieldTrailing = field.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -6)
-    fieldTrailing.priority = .defaultHigh   // the box shrinks to its icon
+    for v in [icon, field] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; header.addSubview(v) }
     NSLayoutConstraint.activate([
-      icon.leadingAnchor.constraint(equalTo: box.leadingAnchor),
-      icon.widthAnchor.constraint(equalToConstant: large ? 46 : searchIconWidth),
-      icon.topAnchor.constraint(equalTo: box.topAnchor),
-      icon.bottomAnchor.constraint(equalTo: box.bottomAnchor),
-      field.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: -3),
-      fieldTrailing,
-      field.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+      icon.centerXAnchor.constraint(equalTo: header.leadingAnchor, constant: 36),
+      icon.centerYAnchor.constraint(equalTo: header.centerYAnchor),
+      field.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 62),
+      field.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -20),
+      field.centerYAnchor.constraint(equalTo: header.centerYAnchor),
     ])
-    table.dataSource = self
-    table.delegate = self
-    table.target = self
-    table.action = #selector(rowClicked)
-    fitDropDown(list, table: table)
+    separator.boxType = .separator
+    separator.frame = NSRect(x: 0, y: height - Self.fieldHeight - 1, width: width, height: 1)
+    separator.autoresizingMask = [.width, .minYMargin]
+    separator.isHidden = true
+    scroll.frame = NSRect(x: 0, y: 0, width: width, height: 0)
+    scroll.autoresizingMask = [.width, .height]
+    scroll.drawsBackground = false
+    scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
+    scroll.scrollerStyle = .overlay
+    let clip = FlippedClipView()
+    clip.drawsBackground = false
+    scroll.contentView = clip
+    scroll.documentView = grid
+    for v in [scroll, separator, header] as [NSView] { background.addSubview(v) }
+    panel.contentView = background
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.level = .modalPanel
+    panel.hidesOnDeactivate = false
+    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+    panel.acceptsMouseMovedEvents = true
+
+    grid.onPick = { [weak self] hit in self?.pick(hit) }
+    NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) {
+      [weak self] _ in self?.close()
+    }
   }
 
-  var isOpen: Bool { list.isVisible }
-  // Typing in it, or its list is up: it keeps its room in the title bar.
-  var isActive: Bool { box.editing }
-  // Every picture of the shown hits is in: the preview waits for this.
-  var settled: Bool {
-    guard request == nil, debounce == nil, thumbnails.loading == 0 else { return false }
-    if case .note(let text) = rows.first, text == Self.searching { return false }
-    return !rows.isEmpty
+  // Where it goes on a screen: centered, its field about a quarter down — the
+  // slides need the room below; three columns when four don't fit.
+  func place(on screen: NSRect?, columns: Int? = nil) {
+    let columns = columns ?? (screen.map { $0.width >= SlideGrid.width(columns: 4) + 40 ? 4 : 3 } ?? 4)
+    grid.columns = columns
+    let width = SlideGrid.width(columns: columns)
+    let origin = screen.map { NSPoint(x: ($0.midX - width / 2).rounded(), y: ($0.maxY - $0.height * 0.22).rounded()) }
+      ?? NSPoint(x: -4000, y: 1500)
+    top = origin.y
+    room = screen.map { top - $0.minY - 24 } ?? 2000
+    panel.setFrame(NSRect(x: origin.x, y: top - Self.fieldHeight, width: width, height: Self.fieldHeight), display: true)
   }
-  static let searching = "Searching…"
 
-  @objc private func iconClicked() { onFocus() }
+  // As tall as the field plus the slides, or as the screen leaves room for (the rest scrolls).
+  private func fit() {
+    let content = grid.contentHeight
+    separator.isHidden = content == 0
+    let height = min(room, Self.fieldHeight + (content == 0 ? 0 : content + 1))
+    var frame = panel.frame
+    frame.origin.y = top - height
+    frame.size.height = height
+    panel.setFrame(frame, display: true)
+  }
 
-  // Empties the box and takes the list down.
+  func toggle() { panel.isVisible ? close() : open() }
+
+  // The 🔍 button: the click itself has just closed the panel if it was up — not open again.
+  func toggleFromButton() {
+    if Date().timeIntervalSince(closedAt) > 0.3 { toggle() }
+  }
+
+  func open() {
+    let mouse = NSEvent.mouseLocation
+    let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
+    place(on: screen?.visibleFrame)
+    grid.show(note: nil)
+    fit()
+    panel.makeKeyAndOrderFront(nil)
+    panel.makeFirstResponder(field)
+    if !panel.isKeyWindow { log("slide search panel is up but did not get the keyboard") }
+  }
+
   func close() {
+    guard panel.isVisible else { return }
+    closedAt = Date()
+    panel.orderOut(nil)   // first: giving up the key window comes back here
     generation += 1
     request?.cancel(); request = nil
     debounce?.cancel(); debounce = nil
-    rows = []
-    list.orderOut(nil)
-    box.editing = false
-    if !field.stringValue.isEmpty { field.stringValue = "" }
+    field.stringValue = ""
+    grid.show(note: nil)
   }
 
-  func controlTextDidChange(_ obj: Notification) { search() }
+  private func pick(_ hit: SlideHit) {
+    close()
+    script.goTo(path: hit.path, slide: hit.slide) { ok, message in
+      if !ok { log("goto: \(message)") }
+      NSRunningApplication.runningApplications(withBundleIdentifier: powerPointBundle).first?.activate()
+    }
+  }
 
-  // Tab, or a click in another box: the search is over.
-  func controlTextDidEndEditing(_ obj: Notification) { close() }
+  // Every picture of the shown slides is in: the preview waits for this.
+  var settled: Bool {
+    request == nil && debounce == nil && grid.thumbnails.loading == 0
+  }
+
+  // MARK: Asking the server
+
+  func controlTextDidChange(_ obj: Notification) { search() }
 
   // 150 ms after the last key; what an older query answers is dropped.
   func search() {
@@ -948,7 +1118,7 @@ final class SlideSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     request?.cancel(); request = nil
     debounce?.cancel(); debounce = nil
     let query = field.stringValue.trimmingCharacters(in: .whitespaces)
-    guard query.count >= 2 else { return show([]) }
+    guard query.count >= 2 else { return show(note: nil) }
     let mine = generation
     let work = DispatchWorkItem { [weak self] in
       guard let self, mine == self.generation else { return }
@@ -961,10 +1131,10 @@ final class SlideSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
 
   private func fetch(_ query: String, _ mine: Int) {
     var url = URLComponents(string: slideSearchURL + "/search")!
-    url.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "k", value: "8")]
+    url.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "k", value: "12")]
     // "+" is a space to the server unless encoded.
     url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-    if rows.isEmpty { show([.note(Self.searching)]) }
+    if grid.contentHeight == 0 { show(note: Self.searching) }
     let task = session.dataTask(with: url.url!) { [weak self] data, response, _ in
       let ok = (response as? HTTPURLResponse)?.statusCode == 200
       let hits = ok ? data.flatMap { try? JSONDecoder().decode([SlideHit].self, from: $0) } : nil
@@ -972,11 +1142,11 @@ final class SlideSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
         guard let self, mine == self.generation else { return }
         self.request = nil
         if let hits {
-          self.show(hits.isEmpty ? [.note("No slide matches “\(query)”")] : hits.map { .hit($0) })
+          if hits.isEmpty { self.show(note: "No slide matches “\(query)”") } else { self.grid.show(hits); self.fit() }
         } else {
           // The server is down or still loading its index (connection refused
           // meanwhile): say so quietly, and ask again.
-          self.show([.note("Slide search is starting…")])
+          self.show(note: "Slide search is starting…")
           DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             guard let self, mine == self.generation else { return }
             self.fetch(query, mine)
@@ -988,182 +1158,24 @@ final class SlideSearch: NSObject, NSTextFieldDelegate, NSTableViewDataSource, N
     task.resume()
   }
 
-  private func show(_ new: [Row]) {
-    rows = new
-    table.reloadData()
-    place()
-    if case .hit = rows.first {
-      table.selectRowIndexes([0], byExtendingSelection: false)
-      table.scrollRowToVisible(0)
-    } else {
-      table.deselectAll(nil)
-    }
+  private func show(note: String?) {
+    grid.show(note: note)
+    fit()
   }
 
-  // Under the box, as tall as its rows — or as the screen leaves room for, the
-  // rest scrolls — and inside the screen sideways.
-  private func place() {
-    guard let window = field.window, !rows.isEmpty else { list.orderOut(nil); return }
-    let anchor = box.plain ? window.frame : window.convertToScreen(box.convert(box.bounds, to: nil))
-    table.layoutSubtreeIfNeeded()
-    var height = table.rect(ofRow: rows.count - 1).maxY + table.rect(ofRow: 0).minY
-    var x = anchor.minX
-    if let screen = window.screen?.visibleFrame {
-      x = max(screen.minX + 4, min(x, screen.maxX - 4 - listWidth))
-      height = min(height, anchor.minY - 3 - screen.minY - 8)
-    }
-    list.setFrame(NSRect(x: x, y: anchor.minY - height - 3, width: listWidth, height: height), display: true)
-    list.orderFront(nil)
-  }
-
-  private func highlight(_ row: Int) {
-    guard row >= 0, row < rows.count, case .hit = rows[row] else { return }
-    table.selectRowIndexes([row], byExtendingSelection: false)
-    table.scrollRowToVisible(row)
-  }
-
-  private func pick(_ row: Int) {
-    guard row >= 0, row < rows.count, case .hit(let hit) = rows[row] else { return }
-    close()
-    onPick(hit)
-  }
-
+  // The arrows belong to the grid once there are slides; everything typed, to the field.
   func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
     switch selector {
-    case #selector(NSResponder.moveDown(_:)):
-      highlight(min(rows.count - 1, table.selectedRow + 1))
-    case #selector(NSResponder.moveUp(_:)):
-      highlight(max(0, table.selectedRow - 1))
+    case #selector(NSResponder.moveLeft(_:)) where !grid.cells.isEmpty: grid.move(dx: -1, dy: 0)
+    case #selector(NSResponder.moveRight(_:)) where !grid.cells.isEmpty: grid.move(dx: 1, dy: 0)
+    case #selector(NSResponder.moveUp(_:)): grid.move(dx: 0, dy: -1)
+    case #selector(NSResponder.moveDown(_:)): grid.move(dx: 0, dy: 1)
     case #selector(NSResponder.insertNewline(_:)):
-      pick(table.selectedRow)   // nothing to open yet: Return waits for the hits
-    case #selector(NSResponder.cancelOperation(_:)):
-      close()
-      onCancel()
-    default:
-      return false
+      if let hit = grid.selectedHit { pick(hit) }   // nothing to open yet: Return waits for the slides
+    case #selector(NSResponder.cancelOperation(_:)): close()
+    default: return false
     }
     return true
-  }
-
-  @objc private func rowClicked() { pick(table.clickedRow) }
-
-  func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
-
-  func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-    if case .hit = rows[row] { return SlideCell.height }
-    return 30
-  }
-
-  func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-    if case .hit = rows[row] { return true }
-    return false
-  }
-
-  func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-    switch rows[row] {
-    case .note(let text):
-      let id = NSUserInterfaceItemIdentifier("note")
-      let cell = tableView.makeView(withIdentifier: id, owner: nil) as? RowCell ?? {
-        let cell = RowCell()
-        cell.identifier = id
-        cell.sampleField.isHidden = true
-        cell.textField?.font = .systemFont(ofSize: 13)
-        cell.textField?.textColor = .secondaryLabelColor
-        return cell
-      }()
-      cell.textField?.stringValue = text
-      return cell
-    case .hit(let hit):
-      let id = NSUserInterfaceItemIdentifier("slide")
-      let cell = tableView.makeView(withIdentifier: id, owner: nil) as? SlideCell ?? {
-        let cell = SlideCell()
-        cell.identifier = id
-        return cell
-      }()
-      cell.show(hit)
-      cell.thumbPath = hit.thumb
-      cell.thumb.image = hit.thumb.flatMap(thumbnails.cached)
-      if let path = hit.thumb, cell.thumb.image == nil {
-        thumbnails.load(path) { [weak cell] image in
-          if let cell, cell.thumbPath == path { cell.thumb.image = image }   // the cell may show another slide by now
-        }
-      }
-      return cell
-    }
-  }
-}
-
-// ⌘⌃3, anywhere: the slide search as a floating panel in the middle of the
-// screen the mouse is on, Spotlight-like — PowerPoint in front or not, running
-// or not. It takes the keyboard without bringing this process forward (a
-// non-activating panel); ⌘⌃3 again, Escape or a click elsewhere puts it away.
-// A picked slide opens like from the title bar's box, and PowerPoint comes up.
-final class SlideSpotlight: NSObject {
-  static let size = NSSize(width: 560, height: 48)
-  let panel = BarPanel(contentRect: NSRect(origin: .zero, size: SlideSpotlight.size),
-                       styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
-  let search = SlideSearch(large: true)
-  private var hotKey: EventHotKeyRef?
-
-  init(script: PowerPointScript) {
-    super.init()
-    let background = NSVisualEffectView(frame: NSRect(origin: .zero, size: Self.size))
-    background.material = .menu
-    background.state = .active
-    background.wantsLayer = true
-    background.layer?.cornerRadius = 10
-    background.layer?.cornerCurve = .continuous
-    background.layer?.masksToBounds = true
-    search.box.frame = background.bounds
-    search.box.autoresizingMask = [.width, .height]
-    background.addSubview(search.box)
-    panel.contentView = background
-    panel.isOpaque = false
-    panel.backgroundColor = .clear
-    panel.hasShadow = true
-    panel.level = .modalPanel
-    panel.hidesOnDeactivate = false
-    panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-    search.list.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-    search.onFocus = { [weak self] in
-      guard let self else { return }
-      self.panel.makeFirstResponder(self.search.field)
-    }
-    search.onCancel = { [weak self] in self?.close() }
-    search.onPick = { [weak self] hit in
-      self?.close()
-      script.goTo(path: hit.path, slide: hit.slide) { ok, message in
-        if !ok { log("goto: \(message)") }
-        NSRunningApplication.runningApplications(withBundleIdentifier: powerPointBundle).first?.activate()
-      }
-    }
-    NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: panel, queue: .main) {
-      [weak self] _ in self?.close()
-    }
-  }
-
-  // Where it goes on a screen: centered, in the upper part — the list needs the room below.
-  static func frame(on screen: NSRect) -> NSRect {
-    NSRect(x: (screen.midX - size.width / 2).rounded(), y: (screen.maxY - screen.height * 0.1 - size.height).rounded(),
-           width: size.width, height: size.height)
-  }
-
-  func toggle() { panel.isVisible ? close() : open() }
-
-  func open() {
-    let mouse = NSEvent.mouseLocation
-    let screen = NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main
-    if let screen { panel.setFrame(Self.frame(on: screen.visibleFrame), display: true) }
-    search.box.editing = true
-    panel.makeKeyAndOrderFront(nil)
-    panel.makeFirstResponder(search.field)
-    if !panel.isKeyWindow { log("slide search panel is up but did not get the keyboard") }
-  }
-
-  func close() {
-    guard panel.isVisible else { return }
-    panel.orderOut(nil)   // first: giving up the key window comes back here
-    search.close()
   }
 
   // The hotkey, system-wide, over Carbon: no permission to ask for, and only this
@@ -1185,8 +1197,42 @@ final class SlideSpotlight: NSObject {
   }
 }
 
+// The slides start at the top of the scroll view, not at its bottom.
+final class FlippedClipView: NSClipView {
+  override var isFlipped: Bool { true }
+}
+
+// `font-bar --preview DIR dark|light spotlight|spotlight3 [query]`: the ⌘⌃3 panel
+// off screen (four columns, or three as on a narrow screen), with what the
+// server answers to the query ("uber" if none), saved as DIR/spotlight.png.
+func previewSpotlight(dir: String, columns: Int, query: String?) {
+  let spotlight = SlideSpotlight(script: PowerPointScript())
+  spotlight.place(on: nil, columns: columns)
+  spotlight.grid.show(note: nil)
+  spotlight.panel.orderFrontRegardless()
+  spotlight.field.stringValue = query ?? "uber"
+  spotlight.panel.makeFirstResponder(nil)   // else the text shows selected
+  spotlight.search()
+  let started = Date()
+  func snap() {
+    // The slides and their pictures come in when they come: wait for them, 30 s at most.
+    if !spotlight.settled, Date().timeIntervalSince(started) < 30 {
+      return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: snap)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+      if let view = spotlight.panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+        view.cacheDisplay(in: view.bounds, to: rep)
+        do { try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: dir).appendingPathComponent("spotlight.png")) }
+        catch { FileHandle.standardError.write("preview: \(error)\n".data(using: .utf8)!) }
+      }
+      exit(0)
+    }
+  }
+  DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: snap)
+}
+
 final class FontBar: NSObject {
-  let panel = BarPanel(contentRect: NSRect(x: 0, y: 0, width: barWidth(search: searchWidth), height: barHeight),
+  let panel = BarPanel(contentRect: NSRect(x: 0, y: 0, width: barWidth, height: barHeight),
                        styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
   let name = Picker(items: NSFontManager.shared.availableFontFamilies
                       .filter { !$0.hasPrefix(".") }
@@ -1196,9 +1242,6 @@ final class FontBar: NSObject {
     // A typed number goes as typed, in or out of the list.
     Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")).map(formatSize)
   }
-  let search = SlideSearch()
-  lazy var spotlight = SlideSpotlight(script: powerPointScript)
-  lazy var searchWidthConstraint = search.box.widthAnchor.constraint(equalToConstant: searchWidth)
   let powerPointScript = PowerPointScript()
   var shown: Selection?
   var timer: Timer?
@@ -1207,6 +1250,9 @@ final class FontBar: NSObject {
   let paneBox = FieldBox()
   let paneButton = PaneButton()
   var toggling = false
+  let searchBox = FieldBox()
+  let searchButton = PaneButton()
+  var onSearch: () -> Void = {}
 
   override init() {
     super.init()
@@ -1229,26 +1275,6 @@ final class FontBar: NSObject {
     name.onCancel = { [weak self] in self?.giveBackFocus() }
     size.onCancel = { [weak self] in self?.giveBackFocus() }
 
-    let searchTip = "Find a slide in any deck (Victor Tools). Type a few letters; ↑/↓, Return or click opens the deck at that slide."
-    search.field.toolTip = searchTip
-    search.icon.toolTip = searchTip
-    search.onCancel = { [weak self] in self?.giveBackFocus() }
-    search.onPick = { [weak self] hit in
-      guard let self else { return }
-      self.giveBackFocus()
-      self.powerPointScript.goTo(path: hit.path, slide: hit.slide) { ok, message in
-        if !ok { log("goto: \(message)") }
-      }
-    }
-    search.onFocus = { [weak self] in
-      guard let self else { return }
-      self.search.box.editing = true
-      self.follow()   // just the icon so far: the box grows
-      self.panel.makeKey()
-      self.panel.makeFirstResponder(self.search.field)
-      self.search.search()
-    }
-
     paneButton.image = animationPaneIcon()
     paneButton.isBordered = false
     paneButton.imagePosition = .imageOnly
@@ -1264,14 +1290,31 @@ final class FontBar: NSObject {
       paneButton.bottomAnchor.constraint(equalTo: paneBox.bottomAnchor),
     ])
 
-    let stack = NSStackView(views: [search.box, paneBox, name.box, size.box])
+    searchButton.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Find slide")?
+      .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
+    searchButton.contentTintColor = .secondaryLabelColor
+    searchButton.isBordered = false
+    searchButton.imagePosition = .imageOnly
+    searchButton.toolTip = "Find slide (⌘⌃3)"
+    searchButton.target = self
+    searchButton.action = #selector(searchClicked)
+    searchButton.translatesAutoresizingMaskIntoConstraints = false
+    searchBox.addSubview(searchButton)
+    NSLayoutConstraint.activate([
+      searchButton.leadingAnchor.constraint(equalTo: searchBox.leadingAnchor),
+      searchButton.trailingAnchor.constraint(equalTo: searchBox.trailingAnchor),
+      searchButton.topAnchor.constraint(equalTo: searchBox.topAnchor),
+      searchButton.bottomAnchor.constraint(equalTo: searchBox.bottomAnchor),
+      searchBox.widthAnchor.constraint(equalToConstant: paneButtonWidth),
+      searchBox.heightAnchor.constraint(equalToConstant: barHeight),
+    ])
+
+    let stack = NSStackView(views: [searchBox, paneBox, name.box, size.box])
     stack.spacing = 4
     stack.alignment = .centerY
     stack.frame = panel.contentView!.bounds
     stack.autoresizingMask = [.width, .height]
     NSLayoutConstraint.activate([
-      searchWidthConstraint,
-      search.box.heightAnchor.constraint(equalToConstant: barHeight),
       name.box.widthAnchor.constraint(equalToConstant: 152),
       size.box.widthAnchor.constraint(equalToConstant: 72),
       paneBox.widthAnchor.constraint(equalToConstant: paneButtonWidth),
@@ -1290,7 +1333,6 @@ final class FontBar: NSObject {
       guard let self else { return }
       self.name.close()
       self.size.close()
-      self.search.close()
       self.panel.makeFirstResponder(nil)
       self.show(self.shown)
     }
@@ -1302,7 +1344,6 @@ final class FontBar: NSObject {
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { self?.readSelection() }
     }
     if !CommandLine.arguments.contains("--preview") {
-      spotlight.registerHotKey()
       appChanged()
       readStdin()
     }
@@ -1328,7 +1369,6 @@ final class FontBar: NSObject {
   func hide() {
     name.close()
     size.close()
-    search.close()
     panel.orderOut(nil)
   }
 
@@ -1357,21 +1397,13 @@ final class FontBar: NSObject {
     // Slide show or full screen: no title bar to sit in.
     let fullScreen = NSScreen.screens.contains { $0.frame == frame }
     // Too narrow and the bar would sit on the centered title.
-    let room = frame.maxX - rightInset - (frame.midX + 190)
-    if fullScreen || room < fontBoxesWidth {
+    let left = frame.maxX - rightInset - barWidth
+    let tooNarrow = left < frame.midX + 190
+    if fullScreen || tooNarrow {
       hide()
       return
     }
-    // The 🔍 box takes what room is left: the whole box, just its icon, or nothing;
-    // while typed in, the whole box anyway (over the title, for that moment).
-    let searchRoom: CGFloat? = search.isActive || room >= barWidth(search: searchWidth) ? searchWidth
-      : room >= barWidth(search: searchIconWidth) ? searchIconWidth : nil
-    search.box.isHidden = searchRoom == nil
-    search.field.isHidden = searchRoom != searchWidth
-    if let searchRoom, searchWidthConstraint.constant != searchRoom { searchWidthConstraint.constant = searchRoom }
-    let width = searchRoom.map(barWidth) ?? fontBoxesWidth
-    let target = NSRect(x: frame.maxX - rightInset - width, y: frame.maxY - titleRowMiddle - barHeight / 2,
-                        width: width, height: barHeight)
+    let target = NSRect(x: left, y: frame.maxY - titleRowMiddle - barHeight / 2, width: barWidth, height: barHeight)
     if panel.frame != target { panel.setFrame(target, display: false) }
     if !panel.isVisible { panel.orderFrontRegardless(); readSelection() }
     // Typing or the ribbon's own boxes change the font without a click here: poll.
@@ -1430,6 +1462,8 @@ final class FontBar: NSObject {
     }
   }
 
+  @objc func searchClicked() { onSearch() }
+
   // After Return/Escape/a pick, the keyboard goes back to the slide.
   func giveBackFocus() {
     panel.makeFirstResponder(nil)
@@ -1451,44 +1485,20 @@ final class FontBar: NSObject {
 // `font-bar --preview DIR dark|light [typed text]`: draws the bar off screen,
 // list open, and saves bar.png + list.png in DIR — to iterate on the look
 // without touching the mouse or PowerPoint.
-func preview(_ bar: FontBar, dir: String, typed: String?, query: String?) {
-  bar.panel.setFrame(NSRect(x: -3000, y: 200, width: barWidth(search: searchWidth), height: barHeight), display: true)
+func preview(_ bar: FontBar, dir: String, typed: String?) {
+  bar.panel.setFrame(NSRect(x: -3000, y: 200, width: barWidth, height: barHeight), display: true)
   // `typed` = "empty": nothing with text selected.
   bar.show(typed == "empty" ? nil : Selection(name: "Calibri", size: 28, sample: "Token ROI"))
   bar.panel.orderFrontRegardless()
-  // `typed` = "size" opens the size list instead; "search [query]" the slide
-  // search with what the server answers to the query ("uber" if none).
+  // `typed` = "size" opens the size list instead.
   let picker = typed == "size" ? bar.size : bar.name
-  var list: NSWindow = picker.list
-  var top: NSWindow = bar.panel
-  var search: SlideSearch?
-  if typed == "search" || typed == "spotlight" {
-    // "spotlight [query]": the same search as the floating ⌘⌃3 panel.
-    if typed == "spotlight" {
-      top = bar.spotlight.panel
-      top.setFrame(NSRect(origin: NSPoint(x: -3000, y: 600), size: SlideSpotlight.size), display: true)
-      top.orderFrontRegardless()
-    }
-    let s = typed == "spotlight" ? bar.spotlight.search : bar.search
-    search = s
-    list = s.list
-    s.box.editing = true
-    s.field.stringValue = query ?? "uber"
-    s.search()
-  } else {
-    picker.open()
-    if let typed, typed != "size", typed != "empty" {
-      picker.field.stringValue = typed
-      picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
-    }
+  picker.open()
+  if let typed, typed != "size", typed != "empty" {
+    picker.field.stringValue = typed
+    picker.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
   }
-  let started = Date()
-  func snap() {
-    // The slides and their pictures come in when they come: wait for them, 30 s at most.
-    if let search, !search.settled, Date().timeIntervalSince(started) < 30 {
-      return DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: snap)
-    }
-    for (window, file) in [(top, "bar.png"), (list, "list.png")] {
+  DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+    for (window, file) in [(bar.panel as NSWindow, "bar.png"), (picker.list as NSWindow, "list.png")] {
       guard let view = window.contentView,
             let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
         FileHandle.standardError.write("preview: \(file) not drawn (visible: \(window.isVisible))\n".data(using: .utf8)!)
@@ -1501,7 +1511,6 @@ func preview(_ bar: FontBar, dir: String, typed: String?, query: String?) {
     }
     exit(0)
   }
-  DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: snap)
 }
 
 // Office keeps its own fonts (Calibri, Aptos, Consolas…) inside its bundle, out
@@ -1567,10 +1576,18 @@ if let i = args.firstIndex(of: "--goto") {
   }
   app.run()
 }
+if let i = args.firstIndex(of: "--preview"), args.count > i + 3, args[i + 3].hasPrefix("spotlight") {
+  previewSpotlight(dir: args[i + 1], columns: args[i + 3] == "spotlight3" ? 3 : 4, query: args.count > i + 4 ? args[i + 4] : nil)
+  app.run()
+}
 let bar = FontBar()
+// ⌘⌃3 and the bar's 🔍 button: the slide search panel.
+if !args.contains("--preview") {
+  let spotlight = SlideSpotlight(script: bar.powerPointScript)
+  spotlight.registerHotKey()
+  bar.onSearch = { spotlight.toggleFromButton() }
+}
 if let i = args.firstIndex(of: "--preview") {
-  DispatchQueue.main.async {
-    preview(bar, dir: args[i + 1], typed: args.count > i + 3 ? args[i + 3] : nil, query: args.count > i + 4 ? args[i + 4] : nil)
-  }
+  DispatchQueue.main.async { preview(bar, dir: args[i + 1], typed: args.count > i + 3 ? args[i + 3] : nil) }
 }
 app.run()
