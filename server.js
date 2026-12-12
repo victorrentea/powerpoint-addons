@@ -1,12 +1,14 @@
 // Static HTTPS server for the add-in: Office only loads task panes over https.
 // Plus the ✂️ background removal (bg-remove.js) and 🧽 watermark removal (watermark.js)
-// the pane can't do in the browser, and keeps the 🔤 font bar running (font-bar.js).
+// the pane can't do in the browser, and keeps the 🔤 font bar running (font-bar.js)
+// and, while PowerPoint runs, the 🔎 slide-search server on :55131 (slide-search.js).
 const https = require("https");
 const fs = require("fs");
 const path = require("path");
 const bgRemove = require("./bg-remove");
 const watermark = require("./watermark");
 const fontBar = require("./font-bar");
+const slideSearch = require("./slide-search");
 
 const PORT = 44344;
 const ROOT = path.join(__dirname, "web");
@@ -78,6 +80,7 @@ https.createServer(tls, (req, res) => {
 }).listen(PORT, "127.0.0.1", () => console.log(`powerpoint-addons on https://localhost:${PORT}`));
 
 bgRemove.watchPowerPoint();
+slideSearch.watchPowerPoint();
 fontBar.startBar();
 
-for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { bgRemove.stop(); fontBar.stop(); process.exit(0); });
+for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => { bgRemove.stop(); slideSearch.stop(); fontBar.stop(); process.exit(0); });
