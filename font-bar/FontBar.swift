@@ -9,16 +9,11 @@
 // Left of the boxes, a ⭐ button opens/closes the Animation Pane: PowerPoint lets
 // no add-in and no Quick Access Toolbar have it, so the bar presses the ribbon's
 // own button over Accessibility (System Settings › Privacy › Accessibility, once).
-// Next to it, a 🔍 button asks Victor Mac (127.0.0.1:55123) to open Victor
-// Search — its ⌘⌃3 panel, which finds apps and the slides of every deck. The
-// panel, the hotkey, the search and the jump to the slide live there since
-// 2026-12-12; with Victor Mac not running the button does nothing.
 import AppKit
 
 let powerPointBundle = "com.microsoft.Powerpoint"
 let paneButtonWidth: CGFloat = 30
-let barWidth: CGFloat = 228 + 2 * (paneButtonWidth + 4)
-let victorSearchURL = ProcessInfo.processInfo.environment["VICTOR_SEARCH_URL"] ?? "http://127.0.0.1:55123/victor-search?from=button"
+let barWidth: CGFloat = 228 + paneButtonWidth + 4
 let barHeight: CGFloat = 26
 // Measured on PowerPoint 16.10x: the title row's middle is 20 pt below the
 // window's top; the comments icon starts ~165 pt left of its right edge.
@@ -615,8 +610,6 @@ final class FontBar: NSObject {
   let paneBox = FieldBox()
   let paneButton = PaneButton()
   var toggling = false
-  let searchBox = FieldBox()
-  let searchButton = PaneButton()
 
   override init() {
     super.init()
@@ -654,26 +647,7 @@ final class FontBar: NSObject {
       paneButton.bottomAnchor.constraint(equalTo: paneBox.bottomAnchor),
     ])
 
-    searchButton.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: "Find slide")?
-      .withSymbolConfiguration(.init(pointSize: 13, weight: .medium))
-    searchButton.contentTintColor = .secondaryLabelColor
-    searchButton.isBordered = false
-    searchButton.imagePosition = .imageOnly
-    searchButton.toolTip = "Victor Search: find a slide or an app (⌘⌃3)"
-    searchButton.target = self
-    searchButton.action = #selector(searchClicked)
-    searchButton.translatesAutoresizingMaskIntoConstraints = false
-    searchBox.addSubview(searchButton)
-    NSLayoutConstraint.activate([
-      searchButton.leadingAnchor.constraint(equalTo: searchBox.leadingAnchor),
-      searchButton.trailingAnchor.constraint(equalTo: searchBox.trailingAnchor),
-      searchButton.topAnchor.constraint(equalTo: searchBox.topAnchor),
-      searchButton.bottomAnchor.constraint(equalTo: searchBox.bottomAnchor),
-      searchBox.widthAnchor.constraint(equalToConstant: paneButtonWidth),
-      searchBox.heightAnchor.constraint(equalToConstant: barHeight),
-    ])
-
-    let stack = NSStackView(views: [searchBox, paneBox, name.box, size.box])
+    let stack = NSStackView(views: [paneBox, name.box, size.box])
     stack.spacing = 4
     stack.alignment = .centerY
     stack.frame = panel.contentView!.bounds
@@ -824,18 +798,6 @@ final class FontBar: NSObject {
       if let error { log("animation pane: \(error)") }
       DispatchQueue.main.async { self.toggling = false }
     }
-  }
-
-  // Victor Mac opens (or closes) its Victor Search panel. Not running, or too
-  // old to know the route: nothing happens, nothing is retried.
-  @objc func searchClicked() {
-    guard let url = URL(string: victorSearchURL) else { return }
-    var request = URLRequest(url: url)
-    request.timeoutInterval = 2
-    URLSession.shared.dataTask(with: request) { _, response, error in
-      if let error { log("victor search: Victor Mac did not answer (\(error.localizedDescription))") }
-      else if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 { log("victor search: Victor Mac answered \(status)") }
-    }.resume()
   }
 
   // After Return/Escape/a pick, the keyboard goes back to the slide.
